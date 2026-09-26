@@ -197,10 +197,11 @@ class RedisTokenCache:
             
             return False
         
-        except Exception as e:
-            logger.error("blacklist_check_failed", error=str(e))
-            # Fail closed - consider token blacklisted on error
-            return True
+        except Exception:
+            # Auth callers must distinguish an outage (503) from revocation (401).
+            # Never turn a configured backend failure into an authorization.
+            logger.error("blacklist_check_failed")
+            raise
     
     async def blacklist_token(
         self,

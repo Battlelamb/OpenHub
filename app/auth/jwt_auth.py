@@ -66,7 +66,8 @@ class JWTManager:
     def create_refresh_token(
         self,
         subject: Union[str, Any],
-        expires_delta: Optional[timedelta] = None
+        expires_delta: Optional[timedelta] = None,
+        claims: Optional[Dict[str, Any]] = None
     ) -> str:
         """Create JWT refresh token for token renewal"""
         
@@ -81,7 +82,9 @@ class JWTManager:
             "iat": datetime.now(timezone.utc),
             "type": "refresh"
         }
-        
+        if claims:
+            payload.update(claims)
+
         try:
             token = jwt.encode(payload, self.secret_key, algorithm=self.algorithm)
             
@@ -191,10 +194,11 @@ def create_access_token(
 
 def create_refresh_token(
     subject: Union[str, Any],
-    expires_delta: Optional[timedelta] = None
+    expires_delta: Optional[timedelta] = None,
+    claims: Optional[Dict[str, Any]] = None
 ) -> str:
     """Convenience function to create refresh token"""
-    return jwt_manager.create_refresh_token(subject, expires_delta)
+    return jwt_manager.create_refresh_token(subject, expires_delta, claims)
 
 
 def verify_token(token: str, expected_type: str = "access") -> Dict[str, Any]:
@@ -236,7 +240,7 @@ def create_agent_tokens(agent_id: str, agent_name: str, role: str = "agent") -> 
     }
     
     access_token = create_access_token(subject=agent_id, claims=claims)
-    refresh_token = create_refresh_token(subject=agent_id)
+    refresh_token = create_refresh_token(subject=agent_id, claims=claims)
     
     logger.info("agent_tokens_created", 
                agent_id=agent_id, 

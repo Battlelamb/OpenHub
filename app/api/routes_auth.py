@@ -21,14 +21,18 @@ from ..auth.models import (
     AdminLogin, 
     TokenResponse, 
     TokenRefresh,
-    AuthenticatedAgent
+    AuthenticatedAgent,
+    TokenData
 )
 from ..auth.dependencies import (
     get_current_agent, 
     get_current_admin,
     CurrentAgent,
-    CurrentAdmin
+    CurrentAdmin,
+    check_token_revocation
 )
+from ..auth.api_key_deps import ApiKeyAuth
+from ..auth.jwt_auth import get_role_permissions
 from ..models.agents import AgentCreate
 from ..limiter import limiter
 
@@ -130,7 +134,7 @@ async def check_registration_status(
     Check registration application status. No auth required - agent polls this.
 
     On approval, returns the API key (one-time delivery).
-    Agent should then use POST /v1/auth/agent/login to get JWT tokens.
+    Agent should then use POST /v1/auth/agent/login with X-API-Key to get JWT tokens.
     """
     database = get_database()
     row = database.fetch_one(
@@ -156,7 +160,7 @@ async def check_registration_status(
         result["api_key"] = app["api_key_value"]
         result["message"] = (
             "Approved! Save this API key - it will only be shown ONCE. "
-            "Use POST /v1/auth/agent/login with your agent_name to get JWT tokens."
+            "Use POST /v1/auth/agent/login with X-API-Key and your agent_name to get JWT tokens."
         )
         # Clear api_key_value after delivery (one-time view)
         try:
@@ -180,14 +184,10 @@ async def check_registration_status(
 @limiter.limit("20/minute")
 async def agent_login(
     request: Request,
-    login_data: AgentLogin
+    login_data: AgentLogin,
+    key_info: ApiKeyAuth
 ) -> TokenResponse:
-    """
-    Authenticate existing agent and return tokens
-    
-    Agents can login using their agent_name. API key validation
-    will be implemented in Phase 1.4.3.
-    """
+    """Authenticate an active agent using its bound X-API-Key and agent_name."""
     database = get_database()
     
     logger.info("agent_login_attempt", 
@@ -195,10 +195,16 @@ async def agent_login(
                client_ip=request.client.host if request.client else None)
     
     try:
-        # Get agent from database
+        # Identity comes only from validated, stored key metadata, never its name.
+        agent_id = (key_info.get("metadata") or {}).get("agent_id")
+        if key_info.get("key_type") != "agent" or not agent_id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid agent credentials"
+            )
         agent_row = database.fetch_one(
-            "SELECT * FROM agents WHERE agent_name = :agent_name",
-            {"agent_name": login_data.agent_name}
+            "SELECT * FROM agents WHERE id = :agent_id AND agent_name = :agent_name",
+            {"agent_id": agent_id, "agent_name": login_data.agent_name}
         )
         
         if not agent_row:
@@ -211,14 +217,14 @@ async def agent_login(
         
         agent = dict(agent_row)
         
-        # Check if agent is not deactivated
-        if agent["status"] == "error":
+        # Login must not reactivate an offline or deactivated identity.
+        if agent["status"] not in ["online", "idle", "busy"]:
             logger.warning("deactivated_agent_login_attempt", 
                           agent_id=agent["id"],
                           agent_name=login_data.agent_name)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Agent account is deactivated"
+                detail="Agent is not active"
             )
         
         # Update agent status and last heartbeat
@@ -333,33 +339,21 @@ async def refresh_access_token(
                client_ip=request.client.host if request.client else None)
     
     try:
-        # Verify refresh token
         payload = verify_token(refresh_data.refresh_token, expected_type="refresh")
-        agent_id = payload["sub"]
-        
-        # Determine role (admin tokens have synthetic admin-* subject IDs and
-        # are not stored in the agents table).
-        role = "admin" if agent_id.startswith("admin-") else "agent"
-        if role == "admin":
-            agent_name = get_settings().admin_user
-        else:
-            # Get agent information
-            database = get_database()
-            agent_row = database.fetch_one(
-                "SELECT agent_name FROM agents WHERE id = :agent_id",
-                {"agent_id": agent_id}
+        token_data = TokenData(**payload)
+        await check_token_revocation(refresh_data.refresh_token)
+        # Legacy refresh tokens lack a signed role. Require a fresh login rather
+        # than infer authority from the subject prefix or silently upgrade roles.
+        if token_data.role not in {"agent", "admin", "readonly"}:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh token requires a new login"
             )
-            
-            if not agent_row:
-                logger.warning("token_refresh_agent_not_found", agent_id=agent_id)
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Agent not found"
-                )
-            
-            agent = dict(agent_row)
-            agent_name = agent["agent_name"]
-        
+        principal = await get_current_agent(token_data, request)
+        agent_id = principal.agent_id
+        agent_name = principal.agent_name
+        role = principal.role
+
         # Create new tokens
         tokens = create_agent_tokens(
             agent_id=agent_id,
@@ -376,12 +370,7 @@ async def refresh_access_token(
             expires_in=settings.jwt_access_token_expire_minutes * 60,
             agent_id=agent_id,
             role=role,
-            permissions=["*"] if role == "admin" else [
-                "tasks:claim", "tasks:update_progress", "tasks:complete",
-                "artifacts:upload", "artifacts:download_own",
-                "events:create", "events:read_own",
-                "communication:send_message", "communication:join_thread"
-            ]
+            permissions=["*"] if role == "admin" else get_role_permissions(role)
         )
     
     except HTTPException:

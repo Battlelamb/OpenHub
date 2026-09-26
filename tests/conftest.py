@@ -6,6 +6,10 @@ import os
 import json
 import tempfile
 
+# Never load runtime secrets or contact a real revocation backend in tests.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["AGENTHUB_REDIS_URL"] = ""
+
 # Set required env vars before app import so pydantic-settings validation passes.
 # These will be set by Plan 01 (HARD-02) as real required fields.
 # For now they prevent startup failures during testing.

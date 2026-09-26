@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional, Annotated, List
 from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import ValidationError
 
 from ..config import get_settings
 from ..logging import get_logger
@@ -49,68 +50,50 @@ async def get_token_from_header(
     return credentials.credentials
 
 
-async def verify_jwt_token(token: str = Depends(get_token_from_header)) -> TokenData:
-    """Verify JWT token and extract payload"""
-    
+async def check_token_revocation(token: str) -> None:
+    """Skip only explicitly disabled Redis; configured revocation fails closed."""
+    if not settings.redis_url.strip():
+        return
+
     try:
-        # First verify JWT signature and expiration
+        from .redis_cache import get_redis_cache
+        redis_cache = await get_redis_cache()
+        revoked = await redis_cache.is_token_blacklisted(token)
+    except Exception:
+        logger.error("revocation_check_unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Token revocation check unavailable",
+        ) from None
+
+    if revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+async def verify_jwt_token(token: str = Depends(get_token_from_header)) -> TokenData:
+    """Verify access claims and revocation without swallowing auth denials."""
+    try:
         payload = verify_token(token, expected_type="access")
         token_data = TokenData(**payload)
-        
-        # Check if token is blacklisted in Redis
-        try:
-            from .redis_cache import get_redis_cache
-            redis_cache = await get_redis_cache()
-            
-            if await redis_cache.is_token_blacklisted(token):
-                logger.warning("blacklisted_token_used", 
-                              agent_id=token_data.sub,
-                              token_preview=token[:20] + "...")
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token has been revoked",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-        
-        except ImportError:
-            # Redis not available, skip blacklist check
-            logger.debug("redis_not_available_skipping_blacklist_check")
-        except Exception as e:
-            # Redis error, log but don't fail authentication
-            logger.warning("blacklist_check_failed", error=str(e))
-        
-        logger.debug("token_verified", 
-                    agent_id=token_data.sub,
-                    agent_name=token_data.agent_name)
-        
-        return token_data
-    
     except jwt.ExpiredSignatureError:
-        logger.warning("expired_token_used", token_preview=token[:20] + "...")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token has expired",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-    
-    except jwt.InvalidTokenError as e:
-        logger.warning("invalid_token_used", 
-                      error=str(e),
-                      token_preview=token[:20] + "...")
+        ) from None
+    except (jwt.InvalidTokenError, ValidationError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
             headers={"WWW-Authenticate": "Bearer"},
-        )
-    
-    except Exception as e:
-        logger.error("token_verification_error", 
-                    error=str(e),
-                    token_preview=token[:20] + "...")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Token verification failed"
-        )
+        ) from None
+
+    await check_token_revocation(token)
+    return token_data
 
 
 async def get_current_agent(
@@ -126,7 +109,7 @@ async def get_current_agent(
     deactivation/offline checks keep working for real agents.
     """
 
-    if token_data.role == "admin" or token_data.sub.startswith("admin-"):
+    if token_data.role == "admin":
         return AuthenticatedAgent(
             agent_id=token_data.sub,
             agent_name=token_data.agent_name or settings.admin_user,
@@ -157,7 +140,7 @@ async def get_current_agent(
         agent_dict = dict(agent_row)
         
         # Check if agent is active
-        if agent_dict.get("status") in ["offline", "error"]:
+        if agent_dict.get("status") not in ["online", "idle", "busy"]:
             logger.warning("inactive_agent_access_attempt", 
                           agent_id=token_data.sub,
                           status=agent_dict.get("status"))

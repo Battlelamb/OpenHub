@@ -51,10 +51,9 @@ async def _dashboard_or_admin_key(
         raise HTTPException(status_code=401, detail="JWT admin or X-Admin-Key required")
     token = auth_header.split(" ", 1)[1]
     try:
-        from ..auth.jwt_auth import verify_token
-        payload = verify_token(token, expected_type="access")
-        # CurrentAdmin requires role==admin in the token; mirror that check here
-        if payload.get("role") != "admin":
+        from ..auth.dependencies import verify_jwt_token
+        token_data = await verify_jwt_token(token)
+        if token_data.role != "admin":
             raise HTTPException(status_code=403, detail="Admin role required")
         return True
     except HTTPException:
