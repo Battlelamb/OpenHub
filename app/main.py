@@ -268,6 +268,10 @@ from .api.routes_acn import router as acn_router
 
 app.include_router(acn_router)
 
+from .api.routes_pi_hub import router as pi_hub_router
+
+app.include_router(pi_hub_router)
+
 # Import and include messaging routers
 from .api.routes_messaging import router as messaging_router, thread_router
 

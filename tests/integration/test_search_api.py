@@ -202,27 +202,34 @@ def seeded_admin_search_agents():
     return True
 
 
+@pytest.fixture()
+def search_client(real_client, viewer_token, seeded_admin_search_agents):
+    """Existing viewer session, not an auth override or an admin-only search."""
+    real_client.headers["Authorization"] = f"Bearer {viewer_token}"
+    return real_client
+
+
 # ---------------------------------------------------------------------------
 # Task 1: Unified /v1/search contract
 # ---------------------------------------------------------------------------
 
 
-def test_top_k_cap(real_client, enable_vector, mock_backend, mock_vector_service):
-    r = real_client.post(
+def test_top_k_cap(search_client, enable_vector, mock_backend, mock_vector_service):
+    r = search_client.post(
         "/v1/search", json={"query": "x", "top_k": 51}
     )
     assert r.status_code == 422
 
 
-def test_top_k_zero(real_client, enable_vector, mock_backend, mock_vector_service):
-    r = real_client.post("/v1/search", json={"query": "x", "top_k": 0})
+def test_top_k_zero(search_client, enable_vector, mock_backend, mock_vector_service):
+    r = search_client.post("/v1/search", json={"query": "x", "top_k": 0})
     assert r.status_code == 422
 
 
 def test_top_k_default(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    r = real_client.post("/v1/search", json={"query": "hello"})
+    r = search_client.post("/v1/search", json={"query": "hello"})
     assert r.status_code == 200
     body = r.json()
     assert body["query"] == "hello"
@@ -231,9 +238,9 @@ def test_top_k_default(
 
 
 def test_unified_defaults_to_all_types(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    r = real_client.post("/v1/search", json={"query": "all types"})
+    r = search_client.post("/v1/search", json={"query": "all types"})
     assert r.status_code == 200
     types_called = [
         call.args[0] for call in mock_vector_service.search_entity.call_args_list
@@ -242,9 +249,9 @@ def test_unified_defaults_to_all_types(
 
 
 def test_unified_respects_types(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    r = real_client.post(
+    r = search_client.post(
         "/v1/search",
         json={"query": "subset", "types": ["memory", "task"]},
     )
@@ -256,7 +263,7 @@ def test_unified_respects_types(
 
 
 def test_unified_merges_and_caps(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
     def _hits(entity_type, qvec, top_k=10, filters=None):
         return [
@@ -270,7 +277,7 @@ def test_unified_merges_and_caps(
         ]
 
     mock_vector_service.search_entity.side_effect = _hits
-    r = real_client.post("/v1/search", json={"query": "merge", "top_k": 5})
+    r = search_client.post("/v1/search", json={"query": "merge", "top_k": 5})
     assert r.status_code == 200
     body = r.json()
     assert body["total"] == 5
@@ -280,12 +287,12 @@ def test_unified_merges_and_caps(
 
 
 def test_search_hit_shape(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
     mock_vector_service.search_entity.side_effect = lambda t, qv, top_k=10, filters=None: [
         {"entity_type": t, "id": f"{t}-1", "content": "c", "distance": 0.1}
     ]
-    r = real_client.post(
+    r = search_client.post(
         "/v1/search", json={"query": "shape", "types": ["memory"], "top_k": 1}
     )
     assert r.status_code == 200
@@ -294,23 +301,23 @@ def test_search_hit_shape(
 
 
 def test_empty_query_rejected(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    r = real_client.post("/v1/search", json={"query": ""})
+    r = search_client.post("/v1/search", json={"query": ""})
     assert r.status_code == 422
 
 
 def test_long_query_rejected(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    r = real_client.post("/v1/search", json={"query": "x" * 5001})
+    r = search_client.post("/v1/search", json={"query": "x" * 5001})
     assert r.status_code == 422
 
 
 def test_invalid_entity_type_in_unified(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    r = real_client.post(
+    r = search_client.post(
         "/v1/search", json={"query": "bad", "types": ["bogus"]}
     )
     assert r.status_code == 400
@@ -318,8 +325,8 @@ def test_invalid_entity_type_in_unified(
     assert "Unknown entity types" in str(body)
 
 
-def test_openapi_beta_tag(real_client):
-    r = real_client.get("/openapi.json")
+def test_openapi_beta_tag(search_client):
+    r = search_client.get("/openapi.json")
     assert r.status_code == 200
     paths = r.json()["paths"]
     assert "/v1/search" in paths
@@ -346,39 +353,39 @@ def _shortcut_assert(client, path, expected_type, mock_vector_service):
 
 
 def test_memory_shortcut_delegates(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    _shortcut_assert(real_client, "/v1/memory/search", "memory", mock_vector_service)
+    _shortcut_assert(search_client, "/v1/memory/search", "memory", mock_vector_service)
 
 
 def test_task_shortcut_delegates(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
-    _shortcut_assert(real_client, "/v1/tasks/search", "task", mock_vector_service)
+    _shortcut_assert(search_client, "/v1/tasks/search", "task", mock_vector_service)
 
 
 def test_artifact_shortcut_delegates(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
     _shortcut_assert(
-        real_client, "/v1/artifacts/search", "artifact", mock_vector_service
+        search_client, "/v1/artifacts/search", "artifact", mock_vector_service
     )
 
 
 def test_message_shortcut_delegates(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
     _shortcut_assert(
-        real_client, "/v1/messages/search", "message", mock_vector_service
+        search_client, "/v1/messages/search", "message", mock_vector_service
     )
 
 
 def test_shortcut_ignores_types_in_body(
-    real_client, enable_vector, mock_backend, mock_vector_service
+    search_client, enable_vector, mock_backend, mock_vector_service
 ):
     """Client-supplied types must be overridden by the shortcut's forced type."""
     mock_vector_service.search_entity.reset_mock()
-    r = real_client.post(
+    r = search_client.post(
         "/v1/memory/search", json={"query": "x", "types": ["task"]}
     )
     assert r.status_code == 200
@@ -388,8 +395,8 @@ def test_shortcut_ignores_types_in_body(
     assert types_called == ["memory"]
 
 
-def test_shortcut_openapi_paths_present(real_client):
-    paths = real_client.get("/openapi.json").json()["paths"]
+def test_shortcut_openapi_paths_present(search_client):
+    paths = search_client.get("/openapi.json").json()["paths"]
     expected = [
         "/v1/memory/search",
         "/v1/tasks/search",

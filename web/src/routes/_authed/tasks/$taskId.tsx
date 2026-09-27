@@ -5,6 +5,7 @@ import { useTask, useTaskTimeline } from '@/hooks/queries/useTasks'
 import { TaskStatusBadge } from '@/components/common/StatusBadge'
 import { WorkflowCanvas } from '@/components/canvas/WorkflowCanvas'
 import { JsonViewer } from '@/components/common/JsonViewer'
+import { PiTaskReview } from '@/components/common/PiTaskReview'
 import type { Task, TaskTimelineItem } from '@/types/entities'
 
 export const Route = createRoute({
@@ -63,6 +64,7 @@ export function TaskWorkflowDetail({ taskId }: { taskId: string }) {
         </div>
       </div>
 
+      {task.is_pi_hub && <PiTaskReview taskId={taskId} />}
       <WorkflowCanvas task={task} open mode="embedded" onClose={() => {}} />
 
       <TaskEvidenceTimelinePanel

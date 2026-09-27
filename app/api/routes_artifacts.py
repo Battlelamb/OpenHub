@@ -13,6 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from ..logging import get_logger
 from ..database.connection import get_database, Database
 from ..auth.api_key_deps import ApiKeyAuth, resolve_agent_id
+from ..auth.dependencies import CurrentAgent, get_current_agent
 from ..database.vector_availability import require_vector
 from ..models.vector_search import SearchRequest, SearchResponse
 from ..services.embedding_hooks import schedule_embedding
@@ -142,12 +143,14 @@ async def delete_artifact(
 @router.post(
     "/search",
     response_model=SearchResponse,
-    dependencies=[Depends(require_vector)],
+    dependencies=[Depends(get_current_agent), Depends(require_vector)],
     tags=["artifacts [experimental]"],
     summary="Semantic search over artifacts (experimental, Phase 03 / VEC-05)",
 )
-async def artifact_search_shortcut(req: SearchRequest) -> SearchResponse:
+async def artifact_search_shortcut(
+    req: SearchRequest, current_agent: CurrentAgent
+) -> SearchResponse:
     """Vector search shortcut. Forces types=['artifact'] regardless of body."""
     from .routes_search import unified_search  # local import avoids cycle
     forced = req.model_copy(update={"types": ["artifact"]})
-    return await unified_search(forced)
+    return await unified_search(forced, current_agent)

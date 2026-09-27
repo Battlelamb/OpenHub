@@ -52,11 +52,12 @@ def temp_sqlite_db(monkeypatch):
     # Reset cached settings so env.py picks up the new path on import-time read.
     from app import config as _config
 
+    original_settings = _config.settings
     _config.settings = _config.Settings()
     try:
         yield path
     finally:
-        _config.settings = _config.Settings()
+        _config.settings = original_settings
         if os.path.exists(path):
             os.remove(path)
 

@@ -254,6 +254,9 @@ async def retry_dead_letter(
     database: Database = Depends(get_database),
 ) -> Dict[str, Any]:
     """Retry a dead letter task (requeue it)."""
+    from ..database.repositories.tasks import TaskRepository
+    if TaskRepository(database).is_pi_task(task_id):
+        raise HTTPException(status_code=409, detail="Pi tasks cannot be requeued")
     now = datetime.now(timezone.utc).isoformat()
     database.execute(
         """UPDATE tasks SET status = 'queued', owner_agent_id = NULL, claimed_at = NULL,
@@ -272,6 +275,9 @@ async def dismiss_dead_letter(
     database: Database = Depends(get_database),
 ) -> Dict[str, Any]:
     """Dismiss a dead letter (mark as dead_letter status)."""
+    from ..database.repositories.tasks import TaskRepository
+    if TaskRepository(database).is_pi_task(task_id):
+        raise HTTPException(status_code=409, detail="Pi tasks retain canonical status")
     now = datetime.now(timezone.utc).isoformat()
     database.execute(
         "UPDATE tasks SET status = 'dead_letter', updated_at = :now WHERE id = :id",

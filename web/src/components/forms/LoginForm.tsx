@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { api } from '@/lib/api-client'
+import { safeLoginReturn } from '@/lib/login-return'
 import { useAuthStore } from '@/stores/auth-store'
 
 const schema = z.object({
@@ -31,7 +32,7 @@ export function LoginForm() {
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as { redirect?: string }
   const setSession = useAuthStore((s) => s.setSession)
-  const redirectTarget = search.redirect || '/agents'
+  const redirectTarget = safeLoginReturn(search.redirect)
 
   const form = useForm<LoginValues>({
     resolver: zodResolver(schema),
@@ -52,7 +53,8 @@ export function LoginForm() {
         name: values.username,
         role: res.role,
       })
-      navigate({ to: redirectTarget as any })
+      const [to, query] = redirectTarget.split('?')
+      navigate({ to: to as any, search: Object.fromEntries(new URLSearchParams(query)) as any })
     } catch (err: any) {
       if (err && typeof err === 'object' && 'problem' in err) {
         toast.error(err.problem.title || t('requestFailed'), { description: err.problem.detail })

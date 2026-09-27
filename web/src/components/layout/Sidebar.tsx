@@ -50,6 +50,7 @@ const groups: NavGroup[] = [
   {
     labelKey: 'nav:groups.admin',
     items: [
+      { to: '/pi-devices', key: 'nav:items.piDevices', icon: Users },
       { to: '/health', key: 'nav:items.health', icon: Heart },
       { to: '/settings', key: 'nav:items.settings', icon: SettingsIcon },
     ],

@@ -2,6 +2,7 @@ import { createRoute, Outlet, redirect } from '@tanstack/react-router'
 import { Route as rootRoute } from './__root'
 import { useAuthStore } from '@/stores/auth-store'
 import { AppShell } from '@/components/layout/AppShell'
+import { safeLoginReturn } from '@/lib/login-return'
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
@@ -11,7 +12,7 @@ export const Route = createRoute({
     if (!token || (expiresAt && expiresAt < Date.now())) {
       throw redirect({
         to: '/login',
-        search: { redirect: location.pathname },
+        search: { redirect: safeLoginReturn(location.href) },
       })
     }
   },

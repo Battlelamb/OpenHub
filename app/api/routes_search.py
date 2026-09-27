@@ -10,16 +10,20 @@ BETA: opt-in vector search. Requires Turso configuration. See the README
 "Vector Search (Beta)" section for setup. The router is tagged
 "search [experimental]" (D-23) and the matching tag description in
 ``app/main.py`` advertises the beta opt-in contract via OpenAPI. Per D-08,
-every handler returns 503 on local SQLite via the router-level
-``Depends(require_vector)``.
+authorized handlers return 503 on local SQLite. Route dependencies authenticate
+(and require admin for mutations) before ``Depends(require_vector)``.
 """
 from typing import Any, Dict, List
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from ..auth.dependencies import CurrentAdmin
+from ..auth.dependencies import (
+    CurrentAdmin, CurrentAgent, get_current_admin, get_current_agent,
+)
+from ..auth.models import AuthenticatedAgent
 from ..database.connection import get_database
+from ..database.repositories.agents import AgentRepository
 from ..database.vector_availability import require_vector
 from ..models.vector_search import (
     DeleteEmbeddingResponse,
@@ -39,7 +43,6 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(
     prefix="/v1/search",
     tags=["search [experimental]"],
-    dependencies=[Depends(require_vector)],
 )
 
 
@@ -48,13 +51,21 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-async def unified_search(req: SearchRequest) -> SearchResponse:
+async def unified_search(
+    req: SearchRequest, current_agent: CurrentAgent
+) -> SearchResponse:
     """Embed the query, fan out to the requested entity types, merge & cap.
 
     This helper is also called by the per-entity shortcut routes
     (routes_memory.memory_search_shortcut etc.) with types forced to a single
-    value, so all merge / cap / RFC 7807 logic lives here.
+    value, so all authorization / merge / cap / RFC 7807 logic lives here.
     """
+    if not isinstance(current_agent, AuthenticatedAgent) or not current_agent.is_active:
+        raise HTTPException(401, "Authenticated search session required")
+    if current_agent.role == "pi_device" or AgentRepository(get_database()).is_pi_device(
+        current_agent.agent_id
+    ):
+        raise HTTPException(403, "Pi devices cannot use legacy search")
     backend = get_embedding_service()
     if backend is None:
         raise HTTPException(
@@ -109,9 +120,10 @@ async def unified_search(req: SearchRequest) -> SearchResponse:
     "",
     response_model=SearchResponse,
     summary="Unified semantic search (experimental)",
+    dependencies=[Depends(get_current_agent), Depends(require_vector)],
 )
-async def post_search(req: SearchRequest) -> SearchResponse:
-    return await unified_search(req)
+async def post_search(req: SearchRequest, current_agent: CurrentAgent) -> SearchResponse:
+    return await unified_search(req, current_agent)
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +135,7 @@ async def post_search(req: SearchRequest) -> SearchResponse:
     "/reindex",
     response_model=ReindexResponse,
     summary="Re-embed unindexed entities (admin-only, experimental)",
+    dependencies=[Depends(get_current_admin), Depends(require_vector)],
 )
 async def reindex_embeddings(
     req: ReindexRequest,
@@ -218,6 +231,7 @@ async def reindex_embeddings(
     "/{entity_type}/{entity_id}",
     response_model=DeleteEmbeddingResponse,
     summary="Clear embedding for a specific entity (admin-only, experimental)",
+    dependencies=[Depends(get_current_admin), Depends(require_vector)],
 )
 async def delete_embedding(
     admin: CurrentAdmin,

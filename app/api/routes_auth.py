@@ -29,7 +29,8 @@ from ..auth.dependencies import (
     get_current_admin,
     CurrentAgent,
     CurrentAdmin,
-    check_token_revocation
+    check_token_revocation,
+    get_token_from_header
 )
 from ..auth.api_key_deps import ApiKeyAuth
 from ..auth.jwt_auth import get_role_permissions
@@ -386,35 +387,44 @@ async def refresh_access_token(
 @router.post("/logout")
 async def logout(
     current_agent: CurrentAgent,
-    request: Request
+    request: Request,
+    token: str = Depends(get_token_from_header)
 ) -> Dict[str, str]:
     """
-    Logout current agent (blacklist token and update status)
+    Revoke the presented access token before marking an agent offline.
     """
     logger.info("agent_logout", 
                agent_id=current_agent.agent_id,
                agent_name=current_agent.agent_name)
     
     try:
-        # Get token from request
-        from ..auth.dependencies import get_token_from_header
-        token = await get_token_from_header(request)
-        
-        # Blacklist token in Redis
+        # Stateless mode cannot truthfully promise server-side token revocation.
+        if not settings.redis_url.strip():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Token revocation unavailable"
+            )
+
+        # Require confirmation; a backend failure must not report logout success.
         try:
             from ..auth.redis_cache import get_redis_cache
             redis_cache = await get_redis_cache()
-            await redis_cache.blacklist_token(
+            blacklisted = await redis_cache.blacklist_token(
                 token=token,
                 reason="logout",
                 blacklisted_by=current_agent.agent_id
             )
+            if not blacklisted:
+                raise RuntimeError("Blacklist write not confirmed")
             logger.info("token_blacklisted_on_logout", agent_id=current_agent.agent_id)
         
-        except Exception as e:
-            logger.warning("token_blacklist_failed_on_logout", 
-                          agent_id=current_agent.agent_id,
-                          error=str(e))
+        except Exception:
+            logger.warning("token_blacklist_failed_on_logout",
+                           agent_id=current_agent.agent_id)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Token revocation unavailable"
+            ) from None
         
         # Update agent status to offline
         database = get_database()
@@ -424,7 +434,9 @@ async def logout(
         )
         
         return {"message": "Logout successful"}
-    
+
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("logout_failed", 
                     agent_id=current_agent.agent_id,

@@ -3,10 +3,12 @@ import { Route as rootRoute } from './__root'
 import { useTranslation } from 'react-i18next'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { LoginForm } from '@/components/forms/LoginForm'
+import { safeLoginReturn } from '@/lib/login-return'
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
+  validateSearch: (search: Record<string, unknown>) => ({ redirect: safeLoginReturn(search.redirect) }),
   component: LoginPage,
 })
 

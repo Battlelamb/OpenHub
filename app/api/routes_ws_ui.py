@@ -10,16 +10,17 @@ Close codes (D-14):
     4001 - auth failure (missing / invalid / expired token, auth timeout)
     4002 - connection limit reached
 """
+
 from __future__ import annotations
 
 import asyncio
 import json
 from datetime import datetime, timezone
 
-import jwt
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
 
-from ..auth.jwt_auth import verify_token
+from ..auth.dependencies import get_current_agent, verify_jwt_token
+from ..auth.models import AuthenticatedAgent, TokenData
 from ..logging import get_logger
 
 logger = get_logger(__name__)
@@ -29,6 +30,13 @@ router = APIRouter(tags=["websocket"])
 # Auth handshake timeout in seconds. Long enough for normal browser clients,
 # short enough that idle/misbehaving connections do not pile up.
 _AUTH_TIMEOUT_SEC: float = 10.0
+
+
+async def _authenticate_ws_token(token: str) -> tuple[AuthenticatedAgent, TokenData]:
+    """Apply the same JWT revocation and principal checks as HTTP routes."""
+    token_data = await verify_jwt_token(token)
+    principal = await get_current_agent(token_data, None)
+    return principal, token_data
 
 
 @router.websocket("/v1/ws/ui")
@@ -79,24 +87,24 @@ async def websocket_ui_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=4001, reason="token required in first message")
         return
 
-    # Step 3: Verify JWT.
+    # Step 3: Verify JWT through the shared HTTP auth boundary.
     try:
-        payload = verify_token(token, expected_type="access")
-    except jwt.ExpiredSignatureError:
-        logger.warning("ws_ui_auth_failed", reason="token_expired")
-        await websocket.close(code=4001, reason="expired token")
-        return
-    except jwt.InvalidTokenError:
-        logger.warning("ws_ui_auth_failed", reason="token_invalid")
-        await websocket.close(code=4001, reason="invalid token")
+        principal, token_data = await _authenticate_ws_token(token)
+    except HTTPException as exc:
+        logger.warning(
+            "ws_ui_auth_failed",
+            reason="shared_auth_failed",
+            status_code=exc.status_code,
+        )
+        await websocket.close(code=4001, reason="auth failed")
         return
     except Exception as exc:  # pragma: no cover - defensive
         logger.error("ws_ui_auth_failed", reason="verify_error", error=str(exc))
         await websocket.close(code=4001, reason="auth error")
         return
 
-    client_id = str(payload.get("sub", ""))
-    jwt_exp = float(payload.get("exp", 0))
+    client_id = principal.agent_id
+    jwt_exp = token_data.exp.timestamp()
     if not client_id or jwt_exp <= 0:
         logger.warning("ws_ui_auth_failed", reason="malformed_claims")
         await websocket.close(code=4001, reason="malformed token claims")
@@ -129,14 +137,12 @@ async def websocket_ui_endpoint(websocket: WebSocket) -> None:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "data": {
                     "client_id": client_id,
-                    "role": payload.get("role", "unknown"),
+                    "role": principal.role,
                 },
             }
         )
     except Exception as exc:
-        logger.warning(
-            "ws_ui_welcome_send_failed", client_id=client_id, error=str(exc)
-        )
+        logger.warning("ws_ui_welcome_send_failed", client_id=client_id, error=str(exc))
         await cm.disconnect_ui(client_id)
         return
 
@@ -186,18 +192,34 @@ async def websocket_ui_endpoint(websocket: WebSocket) -> None:
                     )
                     continue
                 try:
-                    new_payload = verify_token(new_token, expected_type="access")
-                except (jwt.ExpiredSignatureError, jwt.InvalidTokenError) as exc:
+                    new_principal, new_token_data = await _authenticate_ws_token(
+                        new_token
+                    )
+                except HTTPException as exc:
                     # Refresh failure is not fatal to the existing connection:
                     # the old JWT still governs the session. The batch loop
                     # will disconnect on its own when the tracked exp lapses.
                     logger.warning(
                         "ws_ui_refresh_rejected",
                         client_id=client_id,
+                        status_code=exc.status_code,
+                    )
+                    continue
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.warning(
+                        "ws_ui_refresh_rejected",
+                        client_id=client_id,
                         error=str(exc),
                     )
                     continue
-                new_exp = float(new_payload.get("exp", 0))
+                if new_principal.agent_id != client_id:
+                    logger.warning(
+                        "ws_ui_refresh_rejected",
+                        client_id=client_id,
+                        reason="subject_mismatch",
+                    )
+                    continue
+                new_exp = new_token_data.exp.timestamp()
                 if new_exp <= 0:
                     logger.debug(
                         "ws_ui_refresh_failed",
@@ -211,14 +233,10 @@ async def websocket_ui_endpoint(websocket: WebSocket) -> None:
                 continue
 
             # Unknown message type: ignore but log at debug.
-            logger.debug(
-                "ws_ui_unknown_message", client_id=client_id, type=msg_type
-            )
+            logger.debug("ws_ui_unknown_message", client_id=client_id, type=msg_type)
 
     except Exception as exc:
-        logger.warning(
-            "ws_ui_loop_error", client_id=client_id, error=str(exc)
-        )
+        logger.warning("ws_ui_loop_error", client_id=client_id, error=str(exc))
     finally:
         await cm.disconnect_ui(client_id)
         logger.info("ws_ui_disconnected", client_id=client_id)

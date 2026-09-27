@@ -20,7 +20,7 @@ from ..models.tasks import (
     StaleTaskResponse, TaskEvidenceCreate, TaskEvidenceResponse, TaskTimelineItem,
     TaskVerificationState,
 )
-from ..auth.dependencies import CurrentAgent, CurrentAdmin, get_current_admin
+from ..auth.dependencies import CurrentAgent, CurrentAdmin, get_current_admin, get_current_agent
 from ..database.vector_availability import require_vector
 from ..models.vector_search import SearchRequest, SearchResponse
 
@@ -987,15 +987,17 @@ def _task_to_response(task: Task) -> TaskResponse:
 @router.post(
     "/search",
     response_model=SearchResponse,
-    dependencies=[Depends(require_vector)],
+    dependencies=[Depends(get_current_agent), Depends(require_vector)],
     tags=["tasks [experimental]"],
     summary="Semantic search over tasks (experimental, Phase 03 / VEC-05)",
 )
-async def task_search_shortcut(req: SearchRequest) -> SearchResponse:
+async def task_search_shortcut(
+    req: SearchRequest, current_agent: CurrentAgent
+) -> SearchResponse:
     """Vector search shortcut. Forces types=['task'] regardless of body."""
     from .routes_search import unified_search  # local import avoids cycle
     forced = req.model_copy(update={"types": ["task"]})
-    return await unified_search(forced)
+    return await unified_search(forced, current_agent)
 
 
 # ── Admin Kanban status transition ────────────────────────────────────

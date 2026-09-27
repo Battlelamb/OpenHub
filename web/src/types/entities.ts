@@ -23,6 +23,7 @@ export interface Agent {
 }
 
 export interface Task {
+  is_pi_hub?: boolean
   id: string
   title: string
   description?: string

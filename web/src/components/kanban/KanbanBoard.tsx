@@ -79,6 +79,12 @@ export function KanbanBoard() {
       }
 
       const nextStatus = destination.droppableId as TaskStatus
+      const task = tasks?.find((item) => item.id === draggableId)
+      if (task?.is_pi_hub && nextStatus !== 'cancelled') {
+        toast.warning('Pi tasks require private review; only cancellation is allowed here')
+        handleTaskClick(task)
+        return
+      }
       setPendingTaskId(draggableId)
       transitionStatus.mutate(
         {
@@ -106,7 +112,7 @@ export function KanbanBoard() {
         }
       )
     },
-    [transitionStatus]
+    [transitionStatus, tasks, handleTaskClick]
   )
   if (isLoading) {
     return (

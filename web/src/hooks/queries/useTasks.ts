@@ -44,6 +44,7 @@ export interface TaskSummary {
 function adaptTask(b: BackendTaskResponse): Task {
   return {
     id: b.id,
+    is_pi_hub: b.input_data?.pi_hub === 2,
     title: b.title,
     description: b.description,
     status: (b.status as TaskStatus) ?? 'queued',

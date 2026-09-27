@@ -4,6 +4,7 @@ Supports both local SQLite and Turso (libSQL) with embedded replicas
 """
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any, Generator
@@ -121,9 +122,9 @@ class Database:
         try:
             yield conn
         except Exception as e:
-            if not self._use_turso:
+            if not self._use_turso and not getattr(self._local, "in_transaction", False):
                 conn.rollback()
-            logger.error("database_error", error=str(e))
+            logger.error("database_error", error_type=type(e).__name__)
             raise
 
     def _adapt_params(self, query: str, params: Optional[Dict[str, Any]] = None):
@@ -170,17 +171,18 @@ class Database:
 
                     # Auto-commit for write operations
                     q = query.strip().upper()
-                    if q.startswith(("INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER")):
-                        try:
-                            conn.commit()
-                        except Exception:
-                            pass
+                    if not getattr(self._local, "in_transaction", False) and q.startswith(
+                        ("INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER")
+                    ):
+                        conn.commit()
 
                     return cursor
             except Exception as exc:
                 last_error = exc
-                if attempt == 0 and self._is_stale_turso_connection_error(exc):
-                    logger.warning("turso_stale_connection_reconnecting", error=str(exc))
+                if (attempt == 0 and query.lstrip().upper().startswith("SELECT")
+                    and not getattr(self._local, "in_transaction", False)
+                    and self._is_stale_turso_connection_error(exc)):
+                    logger.warning("turso_stale_connection_reconnecting", error_type=type(exc).__name__)
                     self._reset_thread_connection()
                     continue
                 raise
@@ -214,17 +216,37 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Generator:
-        """Execute within a transaction"""
-        with self.get_sync_connection() as conn:
+        """One write transaction on the SAME SQLite/libSQL connection.
+
+        BEGIN IMMEDIATE serializes read/modify/write across processes. Never
+        reconnect/replay a statement within a transaction, nor report success
+        after a failed commit (the caller must reconcile an uncertain result).
+        """
+        if getattr(self._local, "in_transaction", False):
+            raise RuntimeError("Nested database transaction")
+        conn = self._get_connection()
+        # Only lock rejection before BEGIN is safe to retry, on either driver.
+        deadline = time.monotonic() + 5
+        while True:
             try:
-                conn.execute("BEGIN")
-                yield conn
-                conn.execute("COMMIT")
-                if self._use_turso:
-                    self.sync()
+                conn.execute("BEGIN IMMEDIATE")
+                break
+            except Exception as exc:
+                if "database is locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+        self._local.in_transaction = True
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
             except Exception:
-                conn.execute("ROLLBACK")
-                raise
+                self._reset_thread_connection()
+            raise
+        finally:
+            self._local.in_transaction = False
 
     def get_table_list(self) -> list:
         """Get list of all tables"""

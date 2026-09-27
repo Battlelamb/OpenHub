@@ -1,5 +1,6 @@
 import { useAuthStore } from '@/stores/auth-store'
 import { getRouter } from './router-ref'
+import { safeLoginReturn } from './login-return'
 
 export interface ProblemDetail {
   type: string
@@ -44,7 +45,7 @@ export async function api<T = unknown>(path: string, init: ApiOptions = {}): Pro
     const onLogin = router?.state.location.pathname === '/login'
     if (!onLogin) {
       useAuthStore.getState().clear()
-      router?.navigate({ to: '/login' as any, search: { redirect: router.state.location.href } as any })
+      router?.navigate({ to: '/login' as any, search: { redirect: safeLoginReturn(router.state.location.href) } as any })
     }
   }
 

@@ -2,13 +2,14 @@
 Error handling and middleware for Agent Hub
 """
 import time
-import traceback
+from http import HTTPStatus
 from typing import Dict, Any, Callable, Optional
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response, HTTPException, status, Depends
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -48,7 +49,7 @@ class RequestTimingMiddleware(BaseHTTPMiddleware):
             "request_started",
             method=request.method,
             path=request.url.path,
-            query=str(request.url.query) if request.url.query else None,
+            query=str(request.url.query) if request.url.query and not request.url.path.startswith("/v1/pi-hub") else None,
             user_agent=request.headers.get("user-agent"),
             client_ip=request.client.host if request.client else None
         )
@@ -88,10 +89,8 @@ class RequestTimingMiddleware(BaseHTTPMiddleware):
 
             logger.error(
                 "request_failed",
-                error=str(e),
                 error_type=type(e).__name__,
-                duration_ms=round(duration_ms, 2),
-                traceback=traceback.format_exc()
+                duration_ms=round(duration_ms, 2)
             )
 
             # Record Prometheus metrics for error path
@@ -100,7 +99,7 @@ class RequestTimingMiddleware(BaseHTTPMiddleware):
 
             # Return RFC 7807 Problem Details error response
             problem = problem_internal(
-                detail="An unexpected error occurred" if not settings.debug else str(e),
+                detail="An unexpected error occurred",
                 instance=request.url.path,
                 trace_id=request_id
             )
@@ -168,54 +167,41 @@ async def http_exception_handler_custom(request: Request, exc: HTTPException) ->
     request_id = getattr(request.state, "request_id", str(uuid4()))
     instance = request.url.path
 
-    # Log error if status code >= 500
-    if exc.status_code >= 500:
-        logger.error(
-            "http_exception",
-            status_code=exc.status_code,
-            detail=exc.detail,
-            request_id=request_id
-        )
-    else:
-        logger.warning(
-            "http_exception",
-            status_code=exc.status_code,
-            detail=exc.detail,
-            request_id=request_id
-        )
+    # HTTPException.detail can be any object. Never stringify/log arbitrary
+    # payloads: validation failures and exception reprs can contain credentials.
+    log = logger.error if exc.status_code >= 500 else logger.warning
+    log("http_exception", status_code=exc.status_code, request_id=request_id)
 
-    # Map status codes to RFC 7807 problem types
-    problem_type_map = {
-        400: ("Bad Request", lambda d: ProblemDetail(title="Bad Request", status=400, detail=d)),
-        401: ("Unauthorized", lambda d: ProblemDetail(title="Unauthorized", status=401, detail=d)),
-        403: ("Forbidden", lambda d: ProblemDetail(title="Forbidden", status=403, detail=d)),
-        404: ("Not Found", lambda d: ProblemDetail(title="Not Found", status=404, detail=d)),
-        405: ("Method Not Allowed", lambda d: ProblemDetail(title="Method Not Allowed", status=405, detail=d)),
-        409: ("Conflict", lambda d: ProblemDetail(title="Conflict", status=409, detail=d)),
-        429: ("Too Many Requests", lambda d: ProblemDetail(title="Too Many Requests", status=429, detail=d)),
-    }
+    try:
+        title = HTTPStatus(exc.status_code).phrase
+    except ValueError:
+        title = f"HTTP {exc.status_code}"
+    problem = ProblemDetail(
+        title=title,
+        status=exc.status_code,
+        detail=exc.detail if isinstance(exc.detail, str) else title,
+        instance=instance,
+        trace_id=request_id,
+    )
+    if isinstance(exc.detail, dict):
+        try:
+            # Only the declared public ProblemDetail fields survive validation.
+            # Transport status and request identity are authoritative, not payloads.
+            problem = ProblemDetail.model_validate(
+                {**exc.detail, "status": exc.status_code,
+                 "instance": instance, "trace_id": request_id},
+                strict=True,
+            )
+        except ValidationError:
+            pass  # Malformed/non-problem JSON gets the safe status explanation.
 
-    if exc.status_code in problem_type_map:
-        title, problem_fn = problem_type_map[exc.status_code]
-        problem = problem_fn(exc.detail)
-        problem.instance = instance
-        problem.trace_id = request_id
-    else:
-        # Generic error for other status codes
-        problem = ProblemDetail(
-            type="about:blank",
-            title=f"HTTP {exc.status_code}",
-            status=exc.status_code,
-            detail=exc.detail,
-            instance=instance,
-            trace_id=request_id
-        )
-
-    return JSONResponse(
+    response = JSONResponse(
         status_code=exc.status_code,
         content=problem.model_dump(exclude_none=True),
-        headers={"X-Request-ID": request_id}
+        headers=exc.headers,
     )
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 
 async def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -226,14 +212,12 @@ async def general_exception_handler(request: Request, exc: Exception) -> JSONRes
 
     logger.error(
         "unhandled_exception",
-        error=str(exc),
         error_type=type(exc).__name__,
-        traceback=traceback.format_exc(),
         request_id=request_id
     )
 
-    # Don't expose internal error details in production
-    detail = str(exc) if settings.debug else "An unexpected error occurred"
+    # Debug mode must not expose exception/credential values either.
+    detail = "An unexpected error occurred"
 
     problem = problem_internal(
         detail=detail,

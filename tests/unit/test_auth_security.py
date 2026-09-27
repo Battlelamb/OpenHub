@@ -358,3 +358,69 @@ async def test_stored_refresh_blacklist_entry_is_enforced(test_client, monkeypat
         "/v1/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
     )
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("role", ["agent", "admin"])
+@pytest.mark.parametrize("outcome", ["ok", "false", "error", "write-error", "disabled"])
+def test_logout_requires_confirmed_revocation(
+    test_client, monkeypatch, agent_record, role, outcome, capfd
+):
+    """Use real cache methods over fake Redis; no success before persisted denial."""
+    monkeypatch.setattr(
+        get_settings(),
+        "redis_url",
+        "" if outcome == "disabled" else "redis://synthetic.invalid:6379",
+    )
+    entries = {}
+    client = SimpleNamespace(
+        setex=AsyncMock(
+            side_effect=lambda key, ttl, value: entries.__setitem__(key, value)
+        ),
+        exists=AsyncMock(side_effect=lambda key: key in entries),
+        delete=AsyncMock(return_value=1),
+    )
+    cache = redis_cache.RedisTokenCache()
+    monkeypatch.setattr(cache, "_get_redis", AsyncMock(return_value=client))
+    factory = AsyncMock(return_value=cache)
+    monkeypatch.setattr(redis_cache, "get_redis_cache", factory)
+    subject = agent_record if role == "agent" else "admin-synthetic-logout"
+    bearer = create_agent_tokens(subject, subject, role=role)["access_token"]
+    if outcome == "false":
+        monkeypatch.setattr(cache, "blacklist_token", AsyncMock(return_value=False))
+    elif outcome == "error":
+        # Even a backend exception containing credentials must not leak into logs.
+        monkeypatch.setattr(
+            cache,
+            "blacklist_token",
+            AsyncMock(side_effect=RuntimeError("synthetic failure " + bearer)),
+        )
+    if outcome == "write-error":
+        client.setex.side_effect = RuntimeError("synthetic write failure " + bearer)
+    headers = {"Authorization": "Bearer " + bearer}
+    response = test_client.post("/v1/auth/logout", headers=headers)
+    assert response.status_code == (200 if outcome == "ok" else 503)
+    state = get_database().fetch_one(
+        "SELECT status FROM agents WHERE id = :id", {"id": agent_record}
+    )["status"]
+    assert state == ("offline" if outcome == "ok" and role == "agent" else "online")
+    if outcome == "ok":
+        assert entries
+        assert test_client.get("/v1/auth/me", headers=headers).status_code == 401
+    else:
+        assert entries == {}
+        assert "Logout successful" not in response.text
+        assert test_client.get("/v1/auth/me", headers=headers).status_code == 200
+    if outcome == "disabled":
+        factory.assert_not_awaited()
+    assert bearer not in response.text
+    assert bearer not in capfd.readouterr().out
+
+
+@pytest.mark.parametrize("authorization", [None, "Bearer not-a-jwt", "Basic dummy"])
+def test_logout_requires_bearer_proof(test_client, monkeypatch, authorization):
+    factory = AsyncMock(side_effect=AssertionError("must reject before Redis access"))
+    monkeypatch.setattr(redis_cache, "get_redis_cache", factory)
+    headers = {} if authorization is None else {"Authorization": authorization}
+    response = test_client.post("/v1/auth/logout", headers=headers)
+    assert response.status_code == 401
+    factory.assert_not_awaited()

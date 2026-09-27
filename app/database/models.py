@@ -4,7 +4,7 @@ These models are used by Alembic for migration autogenerate.
 The existing raw SQL Database class in connection.py remains unchanged.
 """
 from sqlalchemy import (
-    Column, String, Integer, Float, Boolean, Text, DateTime, BigInteger, Index
+    Column, String, Integer, Float, Boolean, Text, DateTime, BigInteger, Index, ForeignKey, UniqueConstraint
 )
 from sqlalchemy.orm import DeclarativeBase
 from datetime import datetime, timezone
@@ -280,3 +280,52 @@ class AgentTemplateModel(Base):
     config = Column(Text, default="{}")
     created_by = Column(String)
     created_at = Column(DateTime)
+
+
+class PiPairingModel(Base):
+    __tablename__ = "pi_pairings"
+    __table_args__ = (Index("idx_pi_pairings_rate", "client_hash", "created_at"),)
+    id = Column(String, primary_key=True)
+    name = Column(String, nullable=False)
+    origin = Column(String, nullable=False)
+    challenge = Column(String, nullable=False)
+    comparison_code = Column(String, nullable=False)
+    status = Column(String, nullable=False, server_default="pending")
+    created_at = Column(Integer, nullable=False)
+    expires_at = Column(Integer, nullable=False)
+    client_hash = Column(String, nullable=False)
+    attempts = Column(Integer, nullable=False, server_default="0")
+    reviewed_by = Column(String)
+    device_id = Column(String)
+
+
+class PiDeviceModel(Base):
+    __tablename__ = "pi_devices"
+    id = Column(String, primary_key=True)
+    name = Column(String, nullable=False)
+    agent_id = Column(String, ForeignKey("agents.id"), nullable=False, unique=True)
+    node_id = Column(String, ForeignKey("acn_nodes.id"), nullable=False, unique=True)
+    key_id = Column(String, ForeignKey("api_keys.id"), nullable=False, unique=True)
+    is_active = Column(Boolean, nullable=False, server_default="1")
+    created_at = Column(Integer, nullable=False)
+    revoked_by = Column(String)
+
+
+class PiTaskEnvelopeModel(Base):
+    __tablename__ = "pi_task_envelopes"
+    __table_args__ = (
+        UniqueConstraint("sender", "request_id"),
+        Index("idx_pi_task_target", "target"),
+    )
+    task_id = Column(String, ForeignKey("tasks.id"), primary_key=True)
+    sender = Column(String, ForeignKey("pi_devices.id"), nullable=False)
+    target = Column(String, ForeignKey("pi_devices.id"), nullable=False)
+    request_id = Column(String, nullable=False)
+    content_sha256 = Column(String, nullable=False)
+    goal = Column(Text, nullable=False)
+    snapshot = Column(Text, nullable=False)
+    snapshot_sha256 = Column(String, nullable=False)
+    model = Column(String, nullable=False)
+    profile_revision = Column(String, nullable=False)
+    consent_sha256 = Column(String, nullable=False)
+    result = Column(Text)

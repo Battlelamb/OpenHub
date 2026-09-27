@@ -38,8 +38,23 @@ def _task_type_or_default(value: Any) -> str:
 class TaskRepository(BaseRepository[Task]):
     """Task database operations using raw sqlite3"""
 
-    def __init__(self, database):
+    def __init__(self, database, *, pi_authorized=False):
         super().__init__(database, "tasks")
+        self.pi_authorized = pi_authorized
+
+    def is_pi_task(self, task_id):
+        row = self.database.fetch_one("SELECT payload FROM tasks WHERE id = :id", {"id": task_id})
+        return bool(row and (json.loads(row["payload"] or "{}") or {}).get("pi_hub") == 2)
+
+    def update(self, entity_id, updates, *, pi_authorized=False):
+        if not (self.pi_authorized or pi_authorized) and self.is_pi_task(entity_id):
+            raise ValueError("Pi task requires participant-authorized Pi Hub route")
+        return super().update(entity_id, updates)
+
+    def delete(self, entity_id):
+        if self.is_pi_task(entity_id):
+            raise ValueError("Pi task evidence must be retained")
+        return super().delete(entity_id)
 
     def _row_to_model(self, row: Dict[str, Any]) -> Task:
         """Convert database row to Task model"""
@@ -175,7 +190,8 @@ class TaskRepository(BaseRepository[Task]):
             """UPDATE tasks SET status = 'queued', owner_agent_id = NULL,
                claimed_at = NULL, lease_until = NULL,
                last_error = 'Lease expired - returned to queue'
-               WHERE status = 'claimed' AND lease_until < CURRENT_TIMESTAMP"""
+               WHERE status = 'claimed' AND lease_until < CURRENT_TIMESTAMP
+               AND COALESCE(json_extract(payload, '$.pi_hub'), 0) != 2"""
         )
         count = cursor.rowcount
         if count > 0:

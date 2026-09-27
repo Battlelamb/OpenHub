@@ -241,10 +241,8 @@ class RedisTokenCache:
             
             return True
         
-        except Exception as e:
-            logger.error("token_blacklist_failed", 
-                        reason=reason,
-                        error=str(e))
+        except Exception:
+            logger.error("token_blacklist_failed", reason=reason)
             return False
     
     async def blacklist_user_tokens(

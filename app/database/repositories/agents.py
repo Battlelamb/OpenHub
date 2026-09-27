@@ -74,6 +74,12 @@ class AgentRepository(BaseRepository[Agent]):
             "current_task": agent.current_task
         }
     
+    def is_pi_device(self, agent_id: str) -> bool:
+        """Paired identities, including revoked ones, never become legacy workers."""
+        return self.database.fetch_one(
+            "SELECT 1 FROM pi_devices WHERE agent_id = :id", {"id": agent_id}
+        ) is not None
+
     def find_by_name(self, agent_name: str) -> Optional[Agent]:
         """Find agent by name"""
         return self.find_one_by({"agent_name": agent_name})

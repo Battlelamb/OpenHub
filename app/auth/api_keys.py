@@ -23,6 +23,7 @@ class APIKeyType(str, Enum):
     ADMIN = "admin"          # For administrative operations
     READONLY = "readonly"     # For read-only access
     WEBHOOK = "webhook"      # For webhook integrations
+    PI_DEVICE = "pi_device"   # Never accepted by legacy API/JWT paths
 
 
 class APIKeyScope(str, Enum):
@@ -56,6 +57,7 @@ class APIKeyScope(str, Enum):
     ACN_AGENT_READ = "acn:agent_read"
     ACN_TASK_SUBMIT = "acn:task_submit"
     ACN_ADMIN = "acn:admin"
+    PI_DEVICE = "pi:device"
 
 
 class APIKeyManager:
@@ -99,6 +101,7 @@ class APIKeyManager:
                 APIKeyScope.ARTIFACT_READ, APIKeyScope.SYSTEM_MONITOR,
                 APIKeyScope.ACN_AGENT_READ, APIKeyScope.ACN_NODE_MANAGE,
             ],
+            APIKeyType.PI_DEVICE: [APIKeyScope.PI_DEVICE],
             APIKeyType.ADMIN: list(APIKeyScope),  # All scopes
             APIKeyType.READONLY: [
                 APIKeyScope.TASK_READ, APIKeyScope.ARTIFACT_READ, APIKeyScope.SYSTEM_MONITOR
@@ -242,6 +245,12 @@ class APIKeyManager:
                 
                 # Constant-time comparison
                 if secrets.compare_digest(computed_hash, key_data["key_hash"]):
+                    # A Pi credential is a distinct trust boundary, not a
+                    # legacy agent/service key, even when a caller omits scopes.
+                    if key_data["key_type"] == APIKeyType.PI_DEVICE.value and not (
+                        required_scope and required_scope.startswith("pi:")
+                    ):
+                        return None
                     # Key found! Validate scope if required
                     if required_scope:
                         key_scopes = json.loads(key_data["scopes"])
@@ -280,12 +289,11 @@ class APIKeyManager:
                     }
             
             # Key not found
-            logger.warning("api_key_validation_failed", 
-                         key_prefix=api_key[:10] + "...")
+            logger.warning("api_key_validation_failed")
             return None
         
         except Exception as e:
-            logger.error("api_key_validation_error", error=str(e))
+            logger.error("api_key_validation_error", error_type=type(e).__name__)
             return None
     
     def revoke_api_key(self, key_id: str, revoked_by: Optional[str] = None) -> bool:

@@ -91,7 +91,7 @@ function renderWithQuery(ui: React.ReactElement) {
   )
 }
 
-function mockTasks() {
+function mockTasks(pi = false) {
   server.use(
     http.get('/v1/tasks/search', () =>
       HttpResponse.json({
@@ -110,6 +110,7 @@ function mockTasks() {
           {
             id: 'task-waiting-approval',
             title: 'Waiting approval task',
+            input_data: pi ? { pi_hub: 2 } : {},
             description: 'Agent claim needs verification',
             status: 'waiting_approval',
             priority: 2,
@@ -220,6 +221,24 @@ describe('KanbanBoard', () => {
 
     expect(await screen.findByText('Updating status')).toBeInTheDocument()
     await waitFor(() => expect(patchCalled).toBe(true))
+  })
+
+  it('sends Pi completion drops to private review without generic PATCH', async () => {
+    mockTasks(true)
+    dndState.dropResult = {
+      draggableId: 'task-waiting-approval',
+      source: { droppableId: 'waiting_approval', index: 0 },
+      destination: { droppableId: 'completed', index: 0 },
+    }
+    const patch = vi.fn(() => HttpResponse.json({ status: 'completed' }))
+    server.use(http.patch('/v1/tasks/task-waiting-approval/status', patch))
+    renderWithQuery(<KanbanBoard />)
+    await screen.findByText('Waiting approval task')
+    await userEvent.click(screen.getByRole('button', { name: 'simulate drop' }))
+    expect(routerState.navigate).toHaveBeenCalledWith({
+      to: '/tasks/$taskId', params: { taskId: 'task-waiting-approval' },
+    })
+    expect(patch).not.toHaveBeenCalled()
   })
 
   it('shows backend transition errors as toast text', async () => {

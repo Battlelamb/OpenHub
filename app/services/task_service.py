@@ -25,9 +25,9 @@ settings = get_settings()
 class TaskService:
     """Clean task management service"""
     
-    def __init__(self, database: Database):
+    def __init__(self, database: Database, *, pi_authorized=False):
         self.db = database
-        self.task_repo = TaskRepository(database)
+        self.task_repo = TaskRepository(database, pi_authorized=pi_authorized)
         self.agent_repo = AgentRepository(database)
         self.capability_matcher = CapabilityMatcher(database)
     
@@ -72,7 +72,6 @@ class TaskService:
                        task_id=task_id,
                        title=task_data.title)
             
-            # Try automatic agent assignment
             self._attempt_auto_assignment(new_task)
             
             return new_task
@@ -155,6 +154,12 @@ class TaskService:
                 logger.warning("task_claim_agent_not_found", agent_id=claim_data.agent_id)
                 return False
             
+            # A legacy credential naming a paired agent is not Pi execution consent.
+            if self.agent_repo.is_pi_device(agent.id) and not (
+                self.task_repo.pi_authorized and (task.payload or {}).get("pi_hub") == 2
+            ):
+                return False
+
             agent_status_val = agent.status if isinstance(agent.status, str) else agent.status.value
             if agent_status_val not in [AgentStatus.ONLINE.value, AgentStatus.IDLE.value]:
                 logger.warning("task_claim_agent_not_available",
@@ -476,6 +481,9 @@ class TaskService:
     
     def _attempt_auto_assignment(self, task: Task) -> None:
         """Attempt automatic task assignment to best available agent"""
+        # Covers creation and every retry/assignment caller, not only the route.
+        if (task.payload or {}).get("pi_hub") == 2:
+            return
         try:
             # Find best agent for this task
             best_match = self.capability_matcher.find_best_agent(
@@ -483,7 +491,7 @@ class TaskService:
                 min_score=0.5  # Minimum 50% capability match
             )
             
-            best_status = best_match.agent.status if isinstance(best_match.agent.status, str) else best_match.agent.status.value if best_match else None
+            best_status = (best_match.agent.status if isinstance(best_match.agent.status, str) else best_match.agent.status.value) if best_match else None
             if best_match and best_status in [AgentStatus.ONLINE.value, AgentStatus.IDLE.value]:
                 # Auto-assign task
                 claim_data = TaskClaim(agent_id=best_match.agent.id)
@@ -586,6 +594,8 @@ class TaskService:
             
             suitable_tasks = []
             for task in queued_tasks:
+                if (task.payload or {}).get("pi_hub") == 2:
+                    continue
                 # Check capability match
                 match = self.capability_matcher._score_agent(agent, task.required_capabilities)
                 if match and match.match_score >= 0.3:  # 30% minimum match
@@ -725,6 +735,9 @@ class TaskService:
 
             drained = 0
             for task in active_tasks:
+                # A server restart cannot grant consent for a second execution.
+                if (task.payload or {}).get("pi_hub") == 2:
+                    continue
                 drain_payload = {
                     **(task.payload or {}),
                     "drain": {
@@ -787,6 +800,20 @@ class TaskService:
             return None
 
         current = task.status if isinstance(task.status, str) else task.status.value
+        if (getattr(task, "payload", None) or {}).get("pi_hub") == 2:
+            with self.db.transaction():
+                # Generic admin cancellation remains safe; approval requires the
+                # dedicated Pi review proof checked under this same writer lock.
+                task = self.task_repo.get_by_id(task_id)
+                cancellation = task and new_status == "cancelled" and task.status in {"queued", "claimed", "running", "waiting_approval"}
+                if not cancellation:
+                    raise ValueError("Pi task transition is not allowed; use dedicated Pi review")
+                updated = self.task_repo.update(task_id, {
+                    "status": new_status, "completed_at": datetime.now(timezone.utc),
+                }, pi_authorized=True)
+                logger.info("pi_task_admin_cancelled", task_id=task_id,
+                            admin_id=admin_id, new_status=new_status)
+                return updated
         allowed = self._ADMIN_TRANSITIONS.get(current, set())
         if new_status not in allowed:
             raise ValueError(

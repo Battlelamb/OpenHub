@@ -167,7 +167,7 @@ def test_search_entity_respects_top_k(turso_db, clean_memory_rows):
     assert len(results) == 2
 
 
-def test_end_to_end_search(turso_db, clean_memory_rows, monkeypatch):
+def test_end_to_end_search(turso_db, clean_memory_rows, monkeypatch, admin_headers):
     """Plan 05 / VEC-05: POST /v1/search end-to-end against a real Turso DB.
 
     Seeds 3 memory rows with orthogonal vectors, monkeypatches the embedding
@@ -206,6 +206,7 @@ def test_end_to_end_search(turso_db, clean_memory_rows, monkeypatch):
         response = client.post(
             "/v1/search",
             json={"query": "find bravo", "types": ["memory"], "top_k": 3},
+            headers=admin_headers,
         )
     assert response.status_code == 200, response.text
     body = response.json()

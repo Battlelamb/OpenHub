@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", description="Log level")
     log_file: Optional[str] = Field(default=None, description="Log file path")
     
+    # Pi Hub is opt-in. Origin and reviewed Git checkout are server-owned.
+    pi_hub_public_origin: str = Field(default="", description="Pinned HTTPS public origin")
+    pi_hub_profile_repo: str = Field(default="", description="Reviewed full-profile Git checkout")
+    pi_hub_allow_loopback: bool = Field(default=False, description="Explicit local test/legacy HTTP")
+
     # Task Configuration
     task_lease_ttl_sec: int = Field(default=300, description="Task lease TTL in seconds")
     max_agents: int = Field(default=100, description="Maximum concurrent agents")

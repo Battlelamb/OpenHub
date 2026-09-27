@@ -125,7 +125,8 @@ class CapabilityMatcher:
     ) -> Optional[CapabilityMatch]:
         """Score an agent against required capabilities"""
         
-        if not required_capabilities:
+        # Scoring is shared by best/all matches and legacy task discovery.
+        if not required_capabilities or self.agent_repo.is_pi_device(agent.id):
             return None
         
         # Parse agent capabilities
