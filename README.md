@@ -300,4 +300,4 @@ OpenHub/
 
 ## License
 
-License information coming soon.
+MIT. See [LICENSE](LICENSE).
