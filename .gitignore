@@ -100,3 +100,15 @@ web/node_modules
 web/dist
 web/coverage
 web/test-results/
+
+# Agent setup and plans stay local
+.claude/
+.codex/
+.hermes/
+.gsd/
+.kilo/
+.planning/
+AGENTS_HUB/
+/.gsdrc.toml
+/CLAUDE.md
+/QWEN.md
